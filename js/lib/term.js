@@ -53,7 +53,7 @@ export class Perm extends Term {
         this.perm = perm;
     }
     toString() {
-        return 'sw[' + this.perm.join(', ') + ']';
+        return permToString(this.perm);
     }
     toGraph(_defs) {
         return Graph.perm(this.perm);
@@ -206,7 +206,7 @@ export function layerDecomp(g) {
 export function permToString(perm) {
     if (perm.length === 1)
         return 'id';
-    if (perm.length === 2)
+    if (perm.length === 2 && perm[0] === 1)
         return 'sw';
     return 'sw[' + perm.join(', ') + ']';
 }

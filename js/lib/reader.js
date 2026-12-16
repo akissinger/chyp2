@@ -197,7 +197,8 @@ export class ChypReader {
             this.c.nextSibling(); // comma or end
         }
         this.c.parent();
-        return new Perm(perm);
+        // a bare "sw" is shorthand for "sw[1, 0]"
+        return new Perm(perm.length === 0 ? [1, 0] : perm);
     }
     readTactic(part) {
         if (!this.c)

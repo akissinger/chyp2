@@ -16,6 +16,10 @@ describe('permToString()', () => {
         assert.equal(permToString([1, 0]), 'sw');
     });
 
+    it('does not confuse the two-element identity with a swap', () => {
+        assert.equal(permToString([0, 1]), 'sw[0, 1]');
+    });
+
     it('returns "sw[...]" for a longer permutation', () => {
         assert.equal(permToString([2, 0, 1]), 'sw[2, 0, 1]');
         assert.equal(permToString([1, 2, 0]), 'sw[1, 2, 0]');

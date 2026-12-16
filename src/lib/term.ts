@@ -59,7 +59,7 @@ export class Perm extends Term {
     }
 
     toString(): string {
-        return 'sw[' + this.perm.join(', ') + ']';
+        return permToString(this.perm);
     }
 
     toGraph(_defs: (name: string) => Graph | null): Graph {
@@ -231,7 +231,7 @@ export function layerDecomp(g: Graph): number[][] {
 /** Convert a permutation to its string representation */
 export function permToString(perm: number[]): string {
     if (perm.length === 1) return 'id';
-    if (perm.length === 2) return 'sw';
+    if (perm.length === 2 && perm[0] === 1) return 'sw';
     return 'sw[' + perm.join(', ') + ']';
 }
 
