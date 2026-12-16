@@ -65,15 +65,17 @@ const partsField = StateField.define<DecorationSet>({
     provide: f => EditorView.decorations.from(f),
 });
 
+// CodeMirror draws the selection in a layer behind the text, so these backgrounds must be
+// translucent or they will hide it.
 const partHighlightTheme = EditorView.baseTheme({
-    '.cm-part-unchecked': { backgroundColor: '#f5f5ff' },
-    '.cm-part-unchecked-active': { backgroundColor: '#dde8ff' },
-    '.cm-part-checking': { backgroundColor: '#ffeeff' },
-    '.cm-part-checking-active': { backgroundColor: '#ffccff' },
-    '.cm-part-valid': { backgroundColor: '#eeffee' },
-    '.cm-part-valid-active': { backgroundColor: '#ccffcc' },
-    '.cm-part-invalid': { backgroundColor: '#ffeeee' },
-    '.cm-part-invalid-active': { backgroundColor: '#ffcccc' },
+    '.cm-part-unchecked': { backgroundColor: 'rgba(0, 0, 255, 0.04)' },
+    '.cm-part-unchecked-active': { backgroundColor: 'rgba(0, 82, 255, 0.133)' },
+    '.cm-part-checking': { backgroundColor: 'rgba(255, 0, 255, 0.067)' },
+    '.cm-part-checking-active': { backgroundColor: 'rgba(255, 0, 255, 0.2)' },
+    '.cm-part-valid': { backgroundColor: 'rgba(0, 255, 0, 0.067)' },
+    '.cm-part-valid-active': { backgroundColor: 'rgba(0, 255, 0, 0.2)' },
+    '.cm-part-invalid': { backgroundColor: 'rgba(255, 0, 0, 0.067)' },
+    '.cm-part-invalid-active': { backgroundColor: 'rgba(255, 0, 0, 0.2)' },
 });
 
 const disableActiveLineTheme = EditorView.theme({
