@@ -62,4 +62,16 @@ console.log(g.numVertices()); // 5
 console.log(g.numEdges());    // 2
 ```
 
+### Laying out a graph
+
+Use `convexLayout` to choose coordinates automatically. It is asynchronous, because it uses the [HiGHS](https://github.com/lovasoa/highs-js) linear programming solver, which is loaded as a WebAssembly module the first time a graph is laid out. Wait for it to finish before drawing the graph.
+
+```typescript
+import { convexLayout } from 'chyp2/lib/layout';
+
+await convexLayout(g);
+```
+
+Note this can modify the graph by inserting identity edges, so that wires crossing several layers are routed around boxes.
+
 

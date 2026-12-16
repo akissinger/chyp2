@@ -40,6 +40,7 @@
     "codemirror": ">=6",
     "dododir": "github:akissinger/dododir",
     "dotenv": "^17.4.2",
+    "highs": "^1.16.0",
     "lucide-preact": "^1.17.0",
     "preact": ">=10",
     "wouter": "^3.3.5"

@@ -40,14 +40,26 @@ export function ChypEditor({ filename: _filename, content, onChange }: ChypEdito
     const [state, setState] = useState<State>(new State());
     const [currentPart, setCurrentPart] = useState<number>(-1);
 
-    const currentGraphPart = (): GraphPart | null => {
+    // the part whose graphs are currently drawn. This is only updated once the graphs are laid out.
+    const [graphPart, setGraphPart] = useState<GraphPart | null>(null);
+
+    useEffect(() => {
         const part = currentPart >= 0 ? state.parts[currentPart] : null;
-        if (part instanceof GraphPart) {
-            part.layout();
-            return part;
+        if (!(part instanceof GraphPart)) {
+            setGraphPart(null);
+            return;
         }
-        return null;
-    };
+
+        let cancelled = false;
+        part.layout().then(
+            () => { if (!cancelled) setGraphPart(part); },
+            e => {
+                console.error("Graph layout failed:", e);
+                if (!cancelled) setGraphPart(null);
+            }
+        );
+        return () => { cancelled = true; };
+    }, [state, currentPart]);
 
     const handleChange = (content: string | null, pos: number | null) => {
         let newState = new State();
@@ -79,7 +91,7 @@ export function ChypEditor({ filename: _filename, content, onChange }: ChypEdito
 
     return (
         <Splitpane splitRatio={0.6} orientation="vertical" showSecondPanel={true}>
-            <GraphPanels lhs={currentGraphPart()?.lhs ?? null} rhs={currentGraphPart()?.rhs ?? null} />
+            <GraphPanels lhs={graphPart?.lhs ?? null} rhs={graphPart?.rhs ?? null} />
             <CodeView state={state}
                 currentPart={currentPart}
                 initialContent={content}

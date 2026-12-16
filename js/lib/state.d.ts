@@ -23,7 +23,7 @@ export declare class Part {
 export declare class GraphPart extends Part {
     lhs: Graph | null;
     rhs: Graph | null;
-    layout(): void;
+    layout(): Promise<void>;
 }
 export declare class GenPart extends GraphPart {
     name: string;

@@ -32,11 +32,11 @@ export class Part {
 export class GraphPart extends Part {
     lhs = null;
     rhs = null;
-    layout() {
+    async layout() {
         if (this.lhs)
-            convexLayout(this.lhs);
+            await convexLayout(this.lhs);
         if (this.rhs)
-            convexLayout(this.rhs);
+            await convexLayout(this.rhs);
     }
 }
 export class GenPart extends GraphPart {

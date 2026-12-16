@@ -41,9 +41,9 @@ export class GraphPart extends Part {
     lhs: Graph | null = null;
     rhs: Graph | null = null;
 
-    public layout(): void {
-        if (this.lhs) convexLayout(this.lhs);
-        if (this.rhs) convexLayout(this.rhs);
+    public async layout(): Promise<void> {
+        if (this.lhs) await convexLayout(this.lhs);
+        if (this.rhs) await convexLayout(this.rhs);
     }
 }
 

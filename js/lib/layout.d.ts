@@ -1,22 +1,14 @@
 import { Graph } from './graph.ts';
 /**
- * Lay out a graph using layer decomposition and iterative y-coordinate relaxation.
+ * A layout based on `layerDecomp` and convex optimisation.
  *
- * This is a heuristic replacement for the convex-optimisation-based layout in the
- * original Python implementation.  X-coordinates are assigned deterministically from
- * the layer structure; y-coordinates are then refined over several iterations to
- * minimise wire bending while keeping elements in each layer at least the required
- * distance apart.
+ * Vertices and edges are placed in layers according to `layerDecomp`. Their y-coordinates
+ * are chosen by convex optimisation to try to make connections as straight as possible
+ * subject to the constraints that inputs and outputs must be in order and at least 1.0
+ * apart, and edges must be in order and not overlapping.
  *
- * Each iteration does four steps:
- *   1. Set each edge's y to the average of its source-vertex y-coordinates (adjusted
- *      for the vertex's position within the source list).
- *   2. Enforce minimum spacing between consecutive edges in the same layer.
- *   3. Set each vertex's y to the average of the positions suggested by its incident
- *      edges.
- *   4. Enforce minimum spacing of 1.0 between consecutive boundary vertices.
- *
- * After iteration the whole diagram is centred and non-boundary target vertices are
- * snapped to their incoming edge.
+ * This is asynchronous because the solver is loaded on first use. The graph is not touched
+ * until the solver is available, and is then laid out in one go. Note `layerDecomp` can
+ * modify `g` by introducing extra vertices and identity boxes.
  */
-export declare function convexLayout(g: Graph, force?: boolean): void;
+export declare function convexLayout(g: Graph, force?: boolean): Promise<void>;

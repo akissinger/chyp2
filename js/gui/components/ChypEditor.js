@@ -27,14 +27,23 @@ export function ChypEditor({ filename: _filename, content, onChange }) {
     // `;
     const [state, setState] = useState(new State());
     const [currentPart, setCurrentPart] = useState(-1);
-    const currentGraphPart = () => {
+    // the part whose graphs are currently drawn. This is only updated once the graphs are laid out.
+    const [graphPart, setGraphPart] = useState(null);
+    useEffect(() => {
         const part = currentPart >= 0 ? state.parts[currentPart] : null;
-        if (part instanceof GraphPart) {
-            part.layout();
-            return part;
+        if (!(part instanceof GraphPart)) {
+            setGraphPart(null);
+            return;
         }
-        return null;
-    };
+        let cancelled = false;
+        part.layout().then(() => { if (!cancelled)
+            setGraphPart(part); }, e => {
+            console.error("Graph layout failed:", e);
+            if (!cancelled)
+                setGraphPart(null);
+        });
+        return () => { cancelled = true; };
+    }, [state, currentPart]);
     const handleChange = (content, pos) => {
         let newState = new State();
         if (content !== null) {
@@ -59,5 +68,5 @@ export function ChypEditor({ filename: _filename, content, onChange }) {
     useEffect(() => {
         handleChange(content, 0);
     }, []);
-    return (_jsxs(Splitpane, { splitRatio: 0.6, orientation: "vertical", showSecondPanel: true, children: [_jsx(GraphPanels, { lhs: currentGraphPart()?.lhs ?? null, rhs: currentGraphPart()?.rhs ?? null }), _jsx(CodeView, { state: state, currentPart: currentPart, initialContent: content, onChange: handleChange })] }));
+    return (_jsxs(Splitpane, { splitRatio: 0.6, orientation: "vertical", showSecondPanel: true, children: [_jsx(GraphPanels, { lhs: graphPart?.lhs ?? null, rhs: graphPart?.rhs ?? null }), _jsx(CodeView, { state: state, currentPart: currentPart, initialContent: content, onChange: handleChange })] }));
 }

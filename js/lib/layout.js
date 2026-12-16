@@ -12,176 +12,221 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+import loadHighs from 'highs';
 import { Graph } from "./graph.js";
 import { layerDecomp } from "./term.js";
-const NUM_ITERATIONS = 10;
+/** Weight for keeping neighbouring boxes/boundaries close, relative to straightening wires */
+const GAP_WEIGHT = 0.1;
+let highsPromise = null;
+/** Load the HiGHS WebAssembly module on first use, and share it between all layouts */
+function getHighs() {
+    highsPromise ??= loadHighs().catch(e => {
+        highsPromise = null; // allow a later layout to retry
+        throw e;
+    });
+    return highsPromise;
+}
+/** The y-offset, relative to the centre of a box, of the i-th of n wires attached to one side */
+function wireShift(i, n) {
+    return n <= 1 ? 0 : i / (n - 1) - 0.5;
+}
 /**
- * Enforce minimum spacing between a sorted sequence of positions.
+ * A linear program for choosing y-coordinates.
  *
- * A forward pass pushes each element forward if it is too close to its
- * predecessor; a backward pass then pulls elements back if they overshoot
- * the next element. Mutates `positions` in place.
+ * The first `numPositions` columns are the (unbounded) y-coordinates. Absolute values in
+ * the objective are encoded using extra non-negative columns.
  */
-function enforceMinSpacing(positions, minGaps) {
-    for (let i = 1; i < positions.length; i++) {
-        if (positions[i] < positions[i - 1] + minGaps[i - 1]) {
-            positions[i] = positions[i - 1] + minGaps[i - 1];
-        }
+class PositionProblem {
+    colCost;
+    colLower;
+    rowLower = [];
+    rowUpper = [];
+    starts = [0];
+    indices = [];
+    values = [];
+    numPositions;
+    constructor(numPositions) {
+        this.numPositions = numPositions;
+        this.colCost = new Array(numPositions).fill(0);
+        this.colLower = new Array(numPositions).fill(-Infinity);
     }
-    for (let i = positions.length - 2; i >= 0; i--) {
-        if (positions[i] > positions[i + 1] - minGaps[i]) {
-            positions[i] = positions[i + 1] - minGaps[i];
+    addRow(entries, lower, upper) {
+        for (const [col, value] of entries) {
+            this.indices.push(col);
+            this.values.push(value);
         }
+        this.starts.push(this.indices.length);
+        this.rowLower.push(lower);
+        this.rowUpper.push(upper);
+    }
+    /** Require y[b] - y[a] >= dist, where dist >= 0, and add GAP_WEIGHT * |y[b] - y[a]| to the objective */
+    separate(a, b, dist) {
+        if (a === b)
+            return; // e.g. a vertex occurring twice in a row as an input
+        this.addRow([[b, 1], [a, -1]], dist, Infinity);
+        // the constraint makes the difference non-negative, so there is no need to encode |.|
+        this.colCost[b] += GAP_WEIGHT;
+        this.colCost[a] -= GAP_WEIGHT;
+    }
+    /** Add |(y[a] + shiftA) - (y[b] + shiftB)| to the objective */
+    align(a, shiftA, b, shiftB) {
+        // write the difference as pos - neg with pos, neg >= 0, and minimise pos + neg
+        const pos = this.colCost.length;
+        const neg = pos + 1;
+        this.colCost.push(1, 1);
+        this.colLower.push(0, 0);
+        const rhs = shiftB - shiftA;
+        this.addRow([[a, 1], [b, -1], [pos, -1], [neg, 1]], rhs, rhs);
+    }
+    /** Solve the problem, returning the y-coordinates, or null if no optimal solution was found */
+    solve(highs) {
+        const numCols = this.colCost.length;
+        const numRows = this.rowLower.length;
+        return highs.withModel({
+            numCols,
+            numRows,
+            colCost: this.colCost,
+            colLower: this.colLower,
+            colUpper: new Array(numCols).fill(Infinity),
+            rowLower: this.rowLower,
+            rowUpper: this.rowUpper,
+            matrix: {
+                format: 'csr',
+                numRows,
+                numCols,
+                starts: this.starts,
+                indices: this.indices,
+                values: this.values,
+            },
+        }, model => {
+            // There are usually many optimal solutions. An interior point method finds one in the
+            // middle of them, whereas presolve, simplex, and crossover all favour extreme ones,
+            // which look lopsided.
+            model.options.set({
+                output_flag: false,
+                solver: 'ipm',
+                presolve: 'off',
+                run_crossover: 'off',
+            });
+            model.run();
+            // very occasionally, this stops just short of optimality, so fall back on simplex
+            const { optimal } = highs.constants.modelStatus;
+            if (model.getModelStatus() !== optimal) {
+                model.clearSolver();
+                model.options.set({ solver: 'simplex', presolve: 'choose' });
+                model.run();
+                if (model.getModelStatus() !== optimal)
+                    return null;
+            }
+            return model.getSolution().colValue.slice(0, this.numPositions);
+        });
     }
 }
 /**
- * Lay out a graph using layer decomposition and iterative y-coordinate relaxation.
+ * A layout based on `layerDecomp` and convex optimisation.
  *
- * This is a heuristic replacement for the convex-optimisation-based layout in the
- * original Python implementation.  X-coordinates are assigned deterministically from
- * the layer structure; y-coordinates are then refined over several iterations to
- * minimise wire bending while keeping elements in each layer at least the required
- * distance apart.
+ * Vertices and edges are placed in layers according to `layerDecomp`. Their y-coordinates
+ * are chosen by convex optimisation to try to make connections as straight as possible
+ * subject to the constraints that inputs and outputs must be in order and at least 1.0
+ * apart, and edges must be in order and not overlapping.
  *
- * Each iteration does four steps:
- *   1. Set each edge's y to the average of its source-vertex y-coordinates (adjusted
- *      for the vertex's position within the source list).
- *   2. Enforce minimum spacing between consecutive edges in the same layer.
- *   3. Set each vertex's y to the average of the positions suggested by its incident
- *      edges.
- *   4. Enforce minimum spacing of 1.0 between consecutive boundary vertices.
- *
- * After iteration the whole diagram is centred and non-boundary target vertices are
- * snapped to their incoming edge.
+ * This is asynchronous because the solver is loaded on first use. The graph is not touched
+ * until the solver is available, and is then laid out in one go. Note `layerDecomp` can
+ * modify `g` by introducing extra vertices and identity boxes.
  */
-export function convexLayout(g, force = false) {
+export async function convexLayout(g, force = false) {
+    if (g.laidOut && !force)
+        return;
+    const highs = await getHighs();
+    // the graph could have been laid out by another call while we were waiting
     if (g.laidOut && !force)
         return;
     const eLayers = layerDecomp(g);
-    // ----- Assign initial x-coordinates and rough y-coordinates -----
+    // initialise x-coordinates and rough y-coordinates
     let x = -(eLayers.length + 1) * 1.5;
-    const inp = [...g.inputs()];
-    for (let i = 0; i < inp.length; i++) {
-        const vd = g.vertexData(inp[i]);
-        vd.x = x + 1.5;
-        vd.y = i - (inp.length - 1) / 2;
-    }
+    const placeVertices = (vs, vx) => {
+        for (const [i, v] of vs.entries()) {
+            const vd = g.vertexData(v);
+            vd.x = vx;
+            vd.y = i - (vs.length - 1) / 2;
+        }
+    };
+    placeVertices(g.inputs(), x + 1.5);
     x += 3.0;
     for (const eLayer of eLayers) {
-        for (let i = 0; i < eLayer.length; i++) {
-            const ed = g.edgeData(eLayer[i]);
+        for (const [i, e] of eLayer.entries()) {
+            const ed = g.edgeData(e);
             ed.x = x;
             ed.y = 2 * i - (eLayer.length - 1);
         }
-        const vLayer = eLayer.flatMap(e => g.target(e));
-        for (let i = 0; i < vLayer.length; i++) {
-            const vd = g.vertexData(vLayer[i]);
-            vd.x = x + 0.7;
-            vd.y = i - (vLayer.length - 1) / 2;
-        }
+        placeVertices(eLayer.flatMap(e => g.target(e)), x + 0.7);
         x += 3.0;
     }
-    const outp = [...g.outputs()];
-    for (let i = 0; i < outp.length; i++) {
-        const vd = g.vertexData(outp[i]);
-        vd.x = x - 1.5;
-        vd.y = i - (outp.length - 1) / 2;
-    }
+    placeVertices(g.outputs(), x - 1.5);
+    g.laidOut = true;
     if (g.numVertices() === 0 || g.numEdges() === 0)
         return;
-    // ----- Iterative y-coordinate relaxation -----
-    for (let iter = 0; iter < NUM_ITERATIONS; iter++) {
-        // Step 1: update each edge's y from its source vertex positions
-        for (const e of g.edges()) {
-            const s = g.source(e);
-            if (s.length > 0) {
-                let sum = 0;
-                for (let j = 0; j < s.length; j++) {
-                    const yShift = s.length <= 1 ? 0 : (j / (s.length - 1)) - 0.5;
-                    sum += g.vertexData(s[j]).y - yShift;
-                }
-                g.edgeData(e).y = sum / s.length;
-            }
-        }
-        // Step 2: enforce minimum spacing between edges in the same layer
-        for (const eLayer of eLayers) {
-            if (eLayer.length <= 1)
-                continue;
-            const minGaps = [];
-            for (let i = 0; i < eLayer.length - 1; i++) {
-                minGaps.push((g.edgeData(eLayer[i]).boxSize() + g.edgeData(eLayer[i + 1]).boxSize()) * 0.5);
-            }
-            const positions = eLayer.map(e => g.edgeData(e).y);
-            enforceMinSpacing(positions, minGaps);
-            for (let i = 0; i < eLayer.length; i++) {
-                g.edgeData(eLayer[i]).y = positions[i];
-            }
-        }
-        // Step 3: update each vertex's y from its incident edges
-        for (const v of g.vertices()) {
-            const inEdges = [...g.inEdges(v)];
-            const outEdges = [...g.outEdges(v)];
-            if (inEdges.length === 0 && outEdges.length === 0)
-                continue;
-            let sum = 0;
-            let count = 0;
-            if (inEdges.length >= 1) {
-                const e = inEdges[0];
-                const t = g.target(e);
-                const j = t.indexOf(v);
-                const yShift = t.length <= 1 ? 0 : (j / (t.length - 1)) - 0.5;
-                sum += g.edgeData(e).y + yShift;
-                count++;
-            }
-            if (outEdges.length >= 1) {
-                const e = outEdges[0];
-                const s = g.source(e);
-                const j = s.indexOf(v);
-                const yShift = s.length <= 1 ? 0 : (j / (s.length - 1)) - 0.5;
-                sum += g.edgeData(e).y + yShift;
-                count++;
-            }
-            g.vertexData(v).y = sum / count;
-        }
-        // Step 4: enforce minimum spacing of 1.0 between consecutive boundary vertices
-        for (const vList of [g.inputs(), g.outputs()]) {
-            if (vList.length <= 1)
-                continue;
-            const positions = vList.map(v => g.vertexData(v).y);
-            const minGaps = new Array(vList.length - 1).fill(1.0);
-            enforceMinSpacing(positions, minGaps);
-            for (let i = 0; i < vList.length; i++) {
-                g.vertexData(vList[i]).y = positions[i];
-            }
+    // solve for better y-coordinates using convex optimisation
+    // maintain tables from vertex/edge names to variable indices
+    const vtab = new Map([...g.vertices()].map((v, i) => [v, i]));
+    const etab = new Map([...g.edges()].map((e, i) => [e, vtab.size + i]));
+    const problem = new PositionProblem(vtab.size + etab.size);
+    for (const vList of [g.inputs(), g.outputs()]) {
+        for (let i = 0; i < vList.length - 1; i++) {
+            problem.separate(vtab.get(vList[i]), vtab.get(vList[i + 1]), 1);
         }
     }
-    // ----- Centre the result -----
-    let yMin = Infinity;
-    let yMax = -Infinity;
-    for (const v of g.vertices()) {
-        const y = g.vertexData(v).y;
-        if (y < yMin)
-            yMin = y;
-        if (y > yMax)
-            yMax = y;
+    for (const eLayer of eLayers) {
+        for (let i = 0; i < eLayer.length - 1; i++) {
+            const [e1, e2] = [eLayer[i], eLayer[i + 1]];
+            const dist = (g.edgeData(e1).boxSize() + g.edgeData(e2).boxSize()) * 0.5;
+            problem.separate(etab.get(e1), etab.get(e2), dist);
+        }
     }
-    if (isFinite(yMin) && isFinite(yMax)) {
-        const yCenter = (yMin + yMax) / 2;
-        for (const v of g.vertices())
-            g.vertexData(v).y -= yCenter;
-        for (const e of g.edges())
-            g.edgeData(e).y -= yCenter;
+    // each wire runs from its in-edge (or itself, for inputs) to its out-edge (or itself, for outputs)
+    for (const [v, vi] of vtab) {
+        let [pos1, shift1] = [vi, 0];
+        let [pos2, shift2] = [vi, 0];
+        const [inEdge] = g.inEdges(v);
+        if (inEdge !== undefined) {
+            const t = g.target(inEdge);
+            [pos1, shift1] = [etab.get(inEdge), wireShift(t.indexOf(v), t.length)];
+        }
+        const [outEdge] = g.outEdges(v);
+        if (outEdge !== undefined) {
+            const s = g.source(outEdge);
+            [pos2, shift2] = [etab.get(outEdge), wireShift(s.indexOf(v), s.length)];
+        }
+        if (pos1 !== pos2)
+            problem.align(pos1, shift1, pos2, shift2);
     }
-    // ----- Snap non-boundary target vertices to their incoming edge -----
-    for (const e of g.edges()) {
+    const ys = problem.solve(highs);
+    if (!ys) {
+        console.warn('Could not optimise graph layout, using approximate positions.');
+        return;
+    }
+    for (const [v, i] of vtab)
+        g.vertexData(v).y = ys[i];
+    for (const [e, i] of etab) {
         const ed = g.edgeData(e);
-        for (let j = 0; j < ed.t.length; j++) {
-            const v = ed.t[j];
-            if (!g.isBoundary(v)) {
-                const yShiftV = ed.t.length <= 1 ? 0 : (j / (ed.t.length - 1)) - 0.5;
-                g.vertexData(v).y = ed.y + yShiftV;
-            }
+        ed.y = ys[i];
+        // the positions of interior vertices are not part of the optimisation problem, so just
+        // place them next to their in-edge
+        for (const [j, v] of ed.t.entries()) {
+            if (!g.isBoundary(v))
+                g.vertexData(v).y = ed.y + wireShift(j, ed.t.length);
         }
     }
-    g.laidOut = true;
+    // centre the result vertically
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of g.vertices()) {
+        min = Math.min(min, g.vertexData(v).y);
+        max = Math.max(max, g.vertexData(v).y);
+    }
+    const yShift = (min + max) / 2;
+    for (const v of g.vertices())
+        g.vertexData(v).y -= yShift;
+    for (const e of g.edges())
+        g.edgeData(e).y -= yShift;
 }
