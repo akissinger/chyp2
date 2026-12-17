@@ -44,7 +44,7 @@ export function App() {
         <Route path="/dashboard">
           <ProtectedRoute component={Dashboard} />
         </Route>
-        <Route path="/:username/:projectname">
+        <Route path="/:username/:projectname/*?">
           <EditorPage />
         </Route>
         <Route component={DefaultRedirect} />

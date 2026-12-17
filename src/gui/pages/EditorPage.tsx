@@ -5,6 +5,26 @@ import { FileTree } from '../components/FileTree';
 import { TabBar, type Tab } from '../components/TabBar';
 import { ChypEditor } from '../components/ChypEditor';
 
+// The open file is stored in the URL as /:username/:projectname/path/to/file. These read the raw
+// pathname rather than wouter's params, which are already partially decoded.
+
+/** Get the path of the file in the given URL pathname, or null if there isn't one. */
+function filePathFromUrl(pathname: string): string | null {
+    const segments = pathname.split('/').slice(3);
+    if (segments.length === 0) return null;
+    try {
+        return '/' + segments.map(decodeURIComponent).join('/');
+    } catch {
+        return null; // malformed escape sequence
+    }
+}
+
+/** Replace the file in the given URL pathname, keeping the username and project name. */
+function urlWithFilePath(pathname: string, filePath: string | null): string {
+    const projectUrl = pathname.split('/').slice(0, 3).join('/');
+    return projectUrl + (filePath ?? '').split('/').map(encodeURIComponent).join('/');
+}
+
 export function EditorPage() {
     const { username, projectname } = useParams<{ username: string; projectname: string }>();
     const [, navigate] = useLocation();
@@ -15,6 +35,7 @@ export function EditorPage() {
     const [contentMap, setContentMap] = useState<Record<string, string>>({});
     const [projectName, setProjectName] = useState('');
     const [error, setError] = useState<string | null>(null);
+    const [urlRestored, setUrlRestored] = useState(false);
     const saveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
@@ -32,15 +53,31 @@ export function EditorPage() {
 
     useEffect(() => {
         if (!projectId) return;
-        loadFiles();
+        loadFiles().then((files) => {
+            if (!files) return;
+            const path = filePathFromUrl(window.location.pathname);
+            const file = files.find((f) => f.path === path);
+            if (file) openFile(file);
+            setUrlRestored(true);
+        });
     }, [projectId]);
 
-    async function loadFiles() {
+    // Keep the URL pointing at the active file, once the file in the initial URL has been opened
+    const activePath = activeTab?.path ?? null;
+    useEffect(() => {
+        if (!urlRestored) return;
+        const url = urlWithFilePath(window.location.pathname, activePath);
+        if (url !== window.location.pathname) navigate(url, { replace: true });
+    }, [urlRestored, activePath]);
+
+    async function loadFiles(): Promise<DFile[] | null> {
         try {
             const { files } = await api.files.list(projectId);
             setFiles(files);
+            return files;
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Failed to load files');
+            return null;
         }
     }
 
@@ -59,6 +96,8 @@ export function EditorPage() {
     }
 
     const saveFile = useCallback(async (fileId: string, content: string) => {
+        // Re-opening a closed tab reads its content from `files`, so keep that up to date
+        setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, content } : f)));
         try {
             await api.files.update(projectId, fileId, { content });
             setTabs((prev) =>
@@ -125,7 +164,14 @@ export function EditorPage() {
             await api.files.update(projectId, file.id, { path: newPath });
             const newName = newPath.split('/').pop() ?? newPath;
             setTabs((prev) =>
-                prev.map((t) => (t.id === file.id ? { ...t, path: newPath, name: newName } : t)),
+                prev.map((t) => {
+                    if (t.id === file.id) return { ...t, path: newPath, name: newName };
+                    // Renaming a directory also moves any open files inside it
+                    if (file.isDirectory && t.path.startsWith(file.path + '/')) {
+                        return { ...t, path: newPath + t.path.slice(file.path.length) };
+                    }
+                    return t;
+                }),
             );
             await loadFiles();
         } catch (e) {
